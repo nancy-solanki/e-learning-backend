@@ -17,8 +17,15 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.development")
 django.setup()
 
 from django.contrib.auth import get_user_model  # noqa: E402
+from django.contrib.auth.models import Group  # noqa: E402
 
 User = get_user_model()
+
+
+def assign_group(user, group_name):
+    """Ensure a seeded user belongs to the group for their role."""
+    group, _ = Group.objects.get_or_create(name=group_name)
+    user.groups.add(group)
 
 
 def seed_superusers():
@@ -47,6 +54,8 @@ def seed_superusers():
         print(f"  [+] Superuser created: {admin_email} (username: {admin_username})")
     else:
         print(f"  [-] Superuser already exists: {admin_email}")
+
+    assign_group(user, "admin")
 
     return user
 
@@ -94,6 +103,8 @@ def seed_instructors():
             count += 1
         else:
             print(f"  [-] Instructor already exists: {email}")
+
+        assign_group(user, "instructor")
 
     return count
 
@@ -159,6 +170,8 @@ def seed_students():
             count += 1
         else:
             print(f"  [-] Student already exists: {email}")
+
+        assign_group(user, "student")
 
     return count
 
