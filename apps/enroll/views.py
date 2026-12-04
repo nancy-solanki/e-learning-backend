@@ -1,5 +1,6 @@
 import csv
 
+from django.conf import settings
 from django.db.models import Q
 from django.http import Http404, HttpResponse
 from django_filters.rest_framework import DjangoFilterBackend
@@ -17,9 +18,10 @@ from rest_framework.response import Response
 
 from apps.core.permission import IsSuperuser
 from apps.course.models import Course
+from apps.lecture.models import Lecture
 
 from .filters import EnrollFilter
-from .models import Enroll
+from .models import Enroll, LectureCompletion
 from .serializers import (
     AdminEnrollmentSerializer,
     EnrollmentCourseSerializer,
@@ -93,7 +95,48 @@ class EnrollViewSet(EnrollmentFilteringMixin, viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     serializer_class = EnrollSerializer
     queryset = Enroll.objects.none()
-    http_method_names = ["get", "head", "options"]
+    http_method_names = ["get", "post", "head", "options"]
+
+    @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated])
+    def complete_lecture(self, request, pk=None):
+        enrollment = Enroll.objects.filter(
+            pk=pk, user=request.user, deleted_at__isnull=True
+        ).first()
+        if enrollment is None:
+            return Response({"detail": "Enrollment not found."}, status=404)
+        lecture_id = request.data.get("lecture_id")
+        lecture = Lecture.objects.filter(
+            pk=lecture_id,
+            course=enrollment.course,
+            status="published",
+            deleted_at__isnull=True,
+        ).first()
+        if lecture is None:
+            return Response({"detail": "Published course lecture not found."}, status=404)
+        LectureCompletion.objects.get_or_create(enrollment=enrollment, lecture=lecture)
+        from .service import issue_certificate_if_complete
+
+        issue_certificate_if_complete(enrollment)
+        enrollment.refresh_from_db()
+        return Response(
+            {"completed": True, "course_completed": bool(enrollment.completed_at)}
+        )
+
+    @action(detail=True, methods=["get"], permission_classes=[IsAuthenticated])
+    def certificate(self, request, pk=None):
+        enrollment = Enroll.objects.filter(
+            pk=pk, user=request.user, deleted_at__isnull=True
+        ).first()
+        if enrollment is None or not enrollment.certificate_key:
+            return Response({"detail": "Certificate is not available."}, status=404)
+        from .service import certificate_download_url
+
+        return Response(
+            {
+                "url": certificate_download_url(enrollment.certificate_key),
+                "expires_in": settings.S3_PRESIGNED_URL_TTL,
+            }
+        )
 
     def get_queryset(self):
         """

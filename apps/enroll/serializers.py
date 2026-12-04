@@ -27,13 +27,15 @@ class EnrollSerializer(serializers.ModelSerializer):
         ]
 
     def get_progress(self, obj) -> int:
-        """
-        Calculate progress as a percentage based on completed lectures.
-        Currently returns 0 as lecture completion tracking is not yet implemented.
-        """
-        # TODO: Implement lecture completion tracking to calculate actual progress
-        # For now, return 0 as a placeholder
-        return 0
+        total = obj.course.lecture.filter(
+            status="published", deleted_at__isnull=True
+        ).count()
+        if not total:
+            return 0
+        completed = obj.lecture_completions.filter(
+            lecture__status="published", lecture__deleted_at__isnull=True
+        ).count()
+        return min(100, completed * 100 // total)
 
 
 class EnrollmentStudentSerializer(PublicUserSerializer):

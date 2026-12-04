@@ -10,6 +10,8 @@ class Enroll(BaseModel):
     course = models.ForeignKey(
         "course.Course", on_delete=models.RESTRICT, related_name="enroll"
     )
+    completed_at = models.DateTimeField(null=True, blank=True)
+    certificate_key = models.CharField(max_length=1024, null=True, blank=True)
 
     def __str__(self):
         return f"{self.user} - {self.course.title}"
@@ -31,3 +33,19 @@ class Enroll(BaseModel):
         verbose_name = "enroll"
         verbose_name_plural = "enrolls"
         ordering = ["-created_at"]
+
+
+class LectureCompletion(BaseModel):
+    enrollment = models.ForeignKey(
+        Enroll, on_delete=models.CASCADE, related_name="lecture_completions"
+    )
+    lecture = models.ForeignKey("lecture.Lecture", on_delete=models.CASCADE)
+
+    class Meta:
+        db_table = "lecture_completion"
+        constraints = [
+            models.UniqueConstraint(
+                fields=("enrollment", "lecture"),
+                name="unique_enrollment_lecture_completion",
+            )
+        ]
