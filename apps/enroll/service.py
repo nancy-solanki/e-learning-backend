@@ -3,8 +3,6 @@ from io import BytesIO
 import boto3
 from django.conf import settings
 from django.utils import timezone
-from reportlab.lib.pagesizes import A4, landscape
-from reportlab.pdfgen import canvas
 
 from apps.core.email_notifications import queue_notification_email
 from apps.lecture.models import Lecture
@@ -14,27 +12,74 @@ from .repository import EnrollRepository
 
 
 def _certificate_pdf(enrollment):
-    stream = BytesIO()
-    pdf = canvas.Canvas(stream, pagesize=landscape(A4))
-    pdf.setTitle(f"Certificate of Completion - {enrollment.course.title}")
-    pdf.setFont("Helvetica-Bold", 30)
-    pdf.drawCentredString(420, 430, "Certificate of Completion")
-    pdf.setFont("Helvetica", 18)
-    pdf.drawCentredString(420, 360, "This certifies that")
-    pdf.setFont("Helvetica-Bold", 26)
-    pdf.drawCentredString(
-        420, 310, enrollment.user.get_full_name() or enrollment.user.email
-    )
-    pdf.setFont("Helvetica", 18)
-    pdf.drawCentredString(420, 255, f"has completed {enrollment.course.title}")
-    pdf.setFont("Helvetica", 12)
-    pdf.drawCentredString(420, 200, f"Issued {timezone.localdate().isoformat()}")
+    """Build a one-page landscape PDF using the standard Helvetica font."""
     instructor = enrollment.course.instructor
-    pdf.drawCentredString(
-        420, 140, f"Instructor: {instructor.get_full_name() or instructor.email}"
+    lines = [
+        ("Certificate of Completion", 30, 48),
+        ("This certifies that", 18, 38),
+        (enrollment.user.get_full_name() or enrollment.user.email, 25, 36),
+        (f"has completed {enrollment.course.title}", 18, 38),
+        (f"Issued {timezone.localdate().isoformat()}", 12, 30),
+        (
+            f"Instructor: {instructor.get_full_name() or instructor.email}",
+            12,
+            24,
+        ),
+    ]
+    commands = ["q", "BT"]
+    y = 430
+    for value, font_size, leading in lines:
+        # Standard PDF fonts use WinAnsi; replace unsupported characters safely.
+        safe_value = value.encode("cp1252", errors="replace").decode("cp1252")
+        escaped = (
+            safe_value.replace("\\", "\\\\")
+            .replace("(", "\\(")
+            .replace(")", "\\)")
+        )
+        text_width = len(safe_value) * font_size * 0.5
+        x = max(30, (842 - text_width) / 2)
+        commands.extend(
+            [
+                f"/F1 {font_size} Tf",
+                f"1 0 0 1 {x:.2f} {y} Tm",
+                f"({escaped}) Tj",
+            ]
+        )
+        y -= leading
+    commands.extend(["ET", "Q"])
+    content = "\n".join(commands).encode("cp1252")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        (
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+            b"/Encoding /WinAnsiEncoding >>"
+        ),
+        b"<< /Length "
+        + str(len(content)).encode("ascii")
+        + b" >>\nstream\n"
+        + content
+        + b"\nendstream",
+    ]
+    output = BytesIO()
+    output.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0]
+    for index, body in enumerate(objects, start=1):
+        offsets.append(output.tell())
+        output.write(f"{index} 0 obj\n".encode("ascii") + body + b"\nendobj\n")
+    xref_offset = output.tell()
+    output.write(f"xref\n0 {len(offsets)}\n".encode("ascii"))
+    output.write(b"0000000000 65535 f \n")
+    for offset in offsets[1:]:
+        output.write(f"{offset:010d} 00000 n \n".encode("ascii"))
+    output.write(
+        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n".encode(
+            "ascii"
+        )
     )
-    pdf.save()
-    return stream.getvalue()
+    return output.getvalue()
 
 
 def issue_certificate_if_complete(enrollment):
