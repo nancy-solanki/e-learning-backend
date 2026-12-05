@@ -97,6 +97,13 @@ class EnrollViewSet(EnrollmentFilteringMixin, viewsets.ModelViewSet):
     queryset = Enroll.objects.none()
     http_method_names = ["get", "post", "head", "options"]
 
+    def create(self, request, *args, **kwargs):
+        # POST is enabled for the complete_lecture detail action, but enrollments
+        # are provisioned through checkout and must not be created via this API.
+        from rest_framework.exceptions import MethodNotAllowed
+
+        raise MethodNotAllowed(request.method)
+
     @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated])
     def complete_lecture(self, request, pk=None):
         enrollment = Enroll.objects.filter(
@@ -112,7 +119,9 @@ class EnrollViewSet(EnrollmentFilteringMixin, viewsets.ModelViewSet):
             deleted_at__isnull=True,
         ).first()
         if lecture is None:
-            return Response({"detail": "Published course lecture not found."}, status=404)
+            return Response(
+                {"detail": "Published course lecture not found."}, status=404
+            )
         LectureCompletion.objects.get_or_create(enrollment=enrollment, lecture=lecture)
         from .service import issue_certificate_if_complete
 
