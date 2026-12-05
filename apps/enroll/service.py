@@ -7,7 +7,6 @@ from django.utils import timezone
 from apps.core.email_notifications import queue_notification_email
 from apps.lecture.models import Lecture
 
-from .models import Enroll
 from .repository import EnrollRepository
 
 
@@ -32,9 +31,7 @@ def _certificate_pdf(enrollment):
         # Standard PDF fonts use WinAnsi; replace unsupported characters safely.
         safe_value = value.encode("cp1252", errors="replace").decode("cp1252")
         escaped = (
-            safe_value.replace("\\", "\\\\")
-            .replace("(", "\\(")
-            .replace(")", "\\)")
+            safe_value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
         )
         text_width = len(safe_value) * font_size * 0.5
         x = max(30, (842 - text_width) / 2)
@@ -74,11 +71,11 @@ def _certificate_pdf(enrollment):
     output.write(b"0000000000 65535 f \n")
     for offset in offsets[1:]:
         output.write(f"{offset:010d} 00000 n \n".encode("ascii"))
-    output.write(
-        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n".encode(
-            "ascii"
-        )
+    trailer = (
+        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\n"
+        f"startxref\n{xref_offset}\n%%EOF\n"
     )
+    output.write(trailer.encode("ascii"))
     return output.getvalue()
 
 
@@ -93,13 +90,17 @@ def issue_certificate_if_complete(enrollment):
     )
     lecture_ids = lectures.values_list("id", flat=True)
     total = lectures.count()
-    if not total or enrollment.lecture_completions.filter(
-        lecture_id__in=lecture_ids
-    ).count() < total:
+    if (
+        not total
+        or enrollment.lecture_completions.filter(lecture_id__in=lecture_ids).count()
+        < total
+    ):
         return None
     if not settings.AWS_STORAGE_BUCKET_NAME:
         raise ValueError("AWS_STORAGE_BUCKET_NAME is not configured.")
-    key = f"certificates/{enrollment.user_id}/{enrollment.course_id}/{enrollment.pk}.pdf"
+    key = (
+        f"certificates/{enrollment.user_id}/{enrollment.course_id}/{enrollment.pk}.pdf"
+    )
     boto3.client("s3", region_name=settings.AWS_REGION).put_object(
         Bucket=settings.AWS_STORAGE_BUCKET_NAME,
         Key=key,
