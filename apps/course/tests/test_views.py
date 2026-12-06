@@ -264,12 +264,64 @@ def test_filters_preserve_public_visibility(client):
     assert [row["id"] for row in response.data["results"]] == [str(published.pk)]
 
 
+def test_popular_and_enrolled_course_filters(client):
+    from apps.enroll.models import Enroll
+
+    popular = CourseFactory(status="published")
+    less_popular = CourseFactory(status="published")
+    Enroll.objects.create(course=popular, user=UserFactory())
+    Enroll.objects.create(course=popular, user=UserFactory())
+    Enroll.objects.create(course=less_popular, user=UserFactory())
+
+    response = client.get(PUBLIC, {"popular": "true"})
+    assert [row["id"] for row in response.data["results"]][:2] == [
+        str(popular.pk),
+        str(less_popular.pk),
+    ]
+    response = client.get(PUBLIC, {"enrolled": "true"})
+    assert response.data["count"] == 0
+
+    learner = UserFactory()
+    Enroll.objects.create(course=popular, user=learner)
+    client.force_authenticate(learner)
+    response = client.get(PUBLIC, {"enrolled": "true"})
+    assert [row["id"] for row in response.data["results"]] == [str(popular.pk)]
+
+
+def test_search_and_popular_combination_orders_search_results(client, mocker):
+    from apps.enroll.models import Enroll
+
+    popular = CourseFactory(status="published", title="Python popular")
+    less_popular = CourseFactory(status="published", title="Python less popular")
+    Enroll.objects.create(course=popular, user=UserFactory())
+    Enroll.objects.create(course=popular, user=UserFactory())
+    Enroll.objects.create(course=less_popular, user=UserFactory())
+    mocker.patch("apps.course.views.settings.OPENSEARCH_ENABLED", True, create=True)
+    mocker.patch(
+        "apps.course.views.search_course_ids",
+        return_value=[less_popular.pk, popular.pk],
+    )
+
+    response = client.get(PUBLIC, {"search": "python", "popular": "true"})
+    assert [row["id"] for row in response.data["results"]] == [
+        str(popular.pk),
+        str(less_popular.pk),
+    ]
+
+
 def test_management_status_search_preserves_ownership(client, instructor):
     own = CourseFactory(instructor=instructor, status="draft", title="Django")
     CourseFactory(status="draft", title="Django")
     CourseFactory(instructor=instructor, status="published", title="Django")
     client.force_authenticate(instructor)
     response = client.get(MANAGE, {"status": "draft", "search": "Django"})
+    assert [row["id"] for row in response.data["results"]] == [str(own.pk)]
+
+
+def test_management_enrolled_filter_is_ignored(client, instructor):
+    own = CourseFactory(instructor=instructor, status="draft")
+    client.force_authenticate(instructor)
+    response = client.get(MANAGE, {"enrolled": "true"})
     assert [row["id"] for row in response.data["results"]] == [str(own.pk)]
 
 

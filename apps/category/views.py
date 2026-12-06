@@ -6,7 +6,7 @@ from rest_framework.response import Response
 
 from apps.core.permission import IsSuperuserOrReadOnly
 
-from .filters import CategoryFilter
+from .filters import CategoryFilter, CategoryOrderingFilter
 from .models import Category
 from .pagination import CategoryPagination
 from .schema import CategoryUploadSerializer
@@ -29,7 +29,7 @@ class CategoryViewSet(viewsets.ModelViewSet):
     lookup_field = "slug"
     filter_backends = (
         DjangoFilterBackend,
-        filters.OrderingFilter,
+        CategoryOrderingFilter,
         filters.SearchFilter,
     )
     filterset_class = CategoryFilter

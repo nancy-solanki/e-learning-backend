@@ -5,6 +5,7 @@ from django.urls import reverse
 from apps.category.models import Category
 from apps.category.service import CategoryService
 from apps.course.tests.factories import CourseFactory
+from apps.enroll.models import Enroll
 from apps.users.tests.factories import UserFactory
 
 pytestmark = pytest.mark.django_db
@@ -25,6 +26,28 @@ def test_public_list_and_retrieve(api_client, category):
     response = api_client.get(detail_url(category))
     assert response.status_code == 200
     assert response.data["thumbnail"]["url"] == category.thumbnail.url
+
+
+def test_popular_category_filter_orders_by_active_published_enrollments(
+    api_client, category
+):
+    from apps.category.tests.factories import CategoryFactory
+
+    other = CategoryFactory()
+    popular_course = CourseFactory(status="published")
+    popular_course.categories.add(category)
+    other_course = CourseFactory(status="published")
+    other_course.categories.add(other)
+    Enroll.objects.create(course=popular_course, user=UserFactory())
+    Enroll.objects.create(course=popular_course, user=UserFactory())
+    Enroll.objects.create(course=other_course, user=UserFactory())
+
+    response = api_client.get(list_url(), {"popular": "true"})
+    assert response.status_code == 200
+    assert [row["id"] for row in response.data["results"]][:2] == [
+        str(category.pk),
+        str(other.pk),
+    ]
 
 
 @pytest.mark.parametrize("role, expected", [("anonymous", 401), ("user", 403)])

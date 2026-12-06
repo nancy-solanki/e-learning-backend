@@ -1,5 +1,5 @@
 from django.conf import settings
-from django.db.models import Case, IntegerField, When
+from django.db.models import Case, Count, IntegerField, Q, When
 from django.http import Http404
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.types import OpenApiTypes
@@ -15,6 +15,7 @@ from apps.core.email_notifications import notify_course_learners
 from apps.core.moderation import AdminStatusOnlyMixin, InstructorSubmissionMixin
 from apps.core.permission import IsInstructorOrAdmin, IsSuperuserOrReadOnly
 from apps.core.schema import MessageSerializer
+from apps.enroll.models import Enroll
 from apps.localization.models import Localization
 from apps.localization.serializers import LocalizationSerializer
 
@@ -59,7 +60,22 @@ class CourseSearchFilter(filters.SearchFilter):
 
 class CourseOrderingFilter(filters.OrderingFilter):
     def filter_queryset(self, request, queryset, view):
-        if getattr(
+        is_popular = request.query_params.get("popular", "").lower() in {
+            "true",
+            "1",
+            "yes",
+        }
+        if is_popular:
+            queryset = queryset.annotate(
+                _active_enrollment_count=Count(
+                    "enroll", filter=Q(enroll__deleted_at__isnull=True)
+                )
+            )
+            if not request.query_params.get(self.ordering_param):
+                return queryset.order_by(
+                    "-_active_enrollment_count", "-created_at", "-id"
+                )
+        elif getattr(
             queryset, "_opensearch_relevance", False
         ) and not request.query_params.get(self.ordering_param):
             return queryset
@@ -117,6 +133,24 @@ class CourseFilteringMixin:
     ordering_fields = ("title", "price", "created_at", "updated_at")
     ordering = ("-created_at", "-id")
 
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        if getattr(
+            self, "enrolled_filter_enabled", False
+        ) and self.request.query_params.get("enrolled", "").lower() in {
+            "true",
+            "1",
+            "yes",
+        }:
+            if not self.request.user.is_authenticated:
+                return queryset.none()
+            enrolled_course_ids = Enroll.objects.filter(
+                user=self.request.user,
+                deleted_at__isnull=True,
+            ).values("course_id")
+            queryset = queryset.filter(pk__in=enrolled_course_ids)
+        return queryset
+
 
 @extend_schema_view(
     list=extend_schema(
@@ -133,6 +167,7 @@ class CourseFilteringMixin:
 class CourseViewSet(
     PublicResponseCacheMixin, CourseFilteringMixin, viewsets.ModelViewSet
 ):
+    enrolled_filter_enabled = True
     permission_classes = (IsSuperuserOrReadOnly,)
     serializer_class = FilteredCourseSerializer
     queryset = Course.objects.none()
@@ -259,6 +294,16 @@ class AllCourseViewSet(
             ),
             OpenApiParameter(
                 "is_best_seller", OpenApiTypes.BOOL, description="Filter best sellers."
+            ),
+            OpenApiParameter(
+                "enrolled",
+                OpenApiTypes.BOOL,
+                description="Filter to courses the authenticated user is enrolled in.",
+            ),
+            OpenApiParameter(
+                "popular",
+                OpenApiTypes.BOOL,
+                description="Order courses by active enrollment count when true.",
             ),
             OpenApiParameter(
                 "status", OpenApiTypes.STR, description="Filter by course status."
