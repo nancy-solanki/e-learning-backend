@@ -57,11 +57,13 @@ class Migration(migrations.Migration):
                     ),
                 ),
             ],
-            options={"constraints": [
-                models.UniqueConstraint(
-                    fields=("user", "scope", "key"),
-                    name="unique_user_request_idempotency_scope_key",
-                )
-            ]},
+            options={
+                "constraints": [
+                    models.UniqueConstraint(
+                        fields=("user", "scope", "key"),
+                        name="unique_user_request_idempotency_scope_key",
+                    )
+                ]
+            },
         ),
     ]

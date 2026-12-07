@@ -27,8 +27,10 @@ def _normalize(value):
             stream.seek(0)
         except (AttributeError, OSError):
             pass
-        for chunk in stream.chunks() if hasattr(stream, "chunks") else iter(
-            lambda: stream.read(1024 * 1024), b""
+        for chunk in (
+            stream.chunks()
+            if hasattr(stream, "chunks")
+            else iter(lambda: stream.read(1024 * 1024), b"")
         ):
             digest.update(chunk)
         if position is not None:
@@ -65,7 +67,9 @@ def _replay(request, *, scope, key, fingerprint, resource_model):
         raise IdempotencyConflict()
     instance = resource_model.objects.filter(pk=record.resource_id).first()
     if instance is None:
-        raise IdempotencyConflict("The resource for this idempotency key no longer exists.")
+        raise IdempotencyConflict(
+            "The resource for this idempotency key no longer exists."
+        )
     if (
         hasattr(instance, "instructor_id")
         and not request.user.is_admin
@@ -77,9 +81,7 @@ def _replay(request, *, scope, key, fingerprint, resource_model):
     return response
 
 
-def idempotent_mutation(
-    request, *, scope, resource_model, create_response
-):
+def idempotent_mutation(request, *, scope, resource_model, create_response):
     key = request.headers.get("Idempotency-Key")
     if not key:
         return create_response()

@@ -27,7 +27,10 @@ def _initiate_upload_once(user, data, request_key, fingerprint):
             if existing:
                 if existing.request_hash != fingerprint:
                     raise IdempotencyConflict()
-                return {"key": existing.object_key, "upload_id": existing.upload_id}, True
+                return {
+                    "key": existing.object_key,
+                    "upload_id": existing.upload_id,
+                }, True
         upload = uploads.initiate_upload(
             user.pk, data["filename"], data["content_type"], data["kind"]
         )
@@ -191,9 +194,7 @@ class MultipartUploadView(APIView):
                     etag = session.etag
                     if session.completion_hash is None:
                         session.completion_hash = completion_hash
-                        session.save(
-                            update_fields=["completion_hash", "updated_at"]
-                        )
+                        session.save(update_fields=["completion_hash", "updated_at"])
                     replayed = True
                 elif session.status != MultipartUploadSession.Status.INITIATED:
                     return Response(
@@ -211,7 +212,10 @@ class MultipartUploadView(APIView):
                     session.etag = etag
                     session.save(
                         update_fields=[
-                            "status", "completion_hash", "etag", "updated_at"
+                            "status",
+                            "completion_hash",
+                            "etag",
+                            "updated_at",
                         ]
                     )
                     replayed = False
