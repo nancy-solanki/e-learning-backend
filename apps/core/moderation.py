@@ -6,8 +6,32 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
+from apps.audit.models import AuditAction
+from apps.audit.services import diff, record_created, record_event, snapshot
 from apps.core.email_notifications import notify_course_learners, notify_moderators
 from apps.core.schema import SubmissionResponseSerializer
+
+
+def audit_content(instance, verb, **details):
+    """Record ``<course|section|lecture>.<verb>`` for moderated content."""
+    record_event(
+        AuditAction(f"{instance._meta.model_name}.{verb}"), target=instance, **details
+    )
+
+
+def audit_created(instance, fields):
+    """Record ``<model>.created`` with the initial value of each submitted field."""
+    record_created(
+        AuditAction(f"{instance._meta.model_name}.created"), instance, fields
+    )
+
+
+def moderation_verb(new_status):
+    if new_status == "rejected":
+        return "rejected"
+    if new_status in {"published", "approved"}:
+        return "approved"
+    return "moderated"
 
 
 class InstructorStatusReadOnlyMixin:
@@ -71,7 +95,10 @@ class AdminStatusOnlyMixin:
             },
         }.get(instance._meta.model_name, set())
         previous_values = self._snapshot_material_fields(instance, material_fields)
+        audited_fields = list(serializer.validated_data)
+        audit_before = snapshot(instance, audited_fields)
         instance = serializer.save()
+        self._audit_update(instance, old_status, audit_before, audited_fields)
 
         if old_status != instance.status:
             reject_reason = getattr(instance, "reject_reason", "")
@@ -103,6 +130,24 @@ class AdminStatusOnlyMixin:
                 title="A course you are enrolled in was updated",
                 message=message,
             )
+
+    def _audit_update(self, instance, old_status, before, fields):
+        changes = diff(before, snapshot(instance, fields))
+        if self.request.user.is_admin:
+            if old_status != instance.status:
+                verb = moderation_verb(instance.status)
+                # Only a rejection explains itself; an old reason would mislead.
+                reason = (
+                    getattr(instance, "reject_reason", "") if verb == "rejected" else ""
+                )
+                audit_content(
+                    instance,
+                    verb,
+                    changes={"status": {"from": old_status, "to": instance.status}},
+                    metadata={"reject_reason": reason} if reason else {},
+                )
+        elif changes:
+            audit_content(instance, "updated", changes=changes)
 
     def _snapshot_material_fields(self, instance, fields):
         snapshot = {}
@@ -148,10 +193,11 @@ class AdminStatusOnlyMixin:
 
     def destroy(self, request, *args, **kwargs):
         if not request.user.is_admin:
-            return self._destroy_instructor(request, *args, **kwargs)
+            return self._destroy_instructor_with_audit(request, *args, **kwargs)
         instance = self.get_object()
         if not instance.is_deleted:
             instance.soft_delete()
+            audit_content(instance, "deleted")
             course = getattr(instance, "course", instance)
             notify_course_learners(
                 course,
@@ -168,6 +214,15 @@ class AdminStatusOnlyMixin:
             {"message": "Lecture deleted successfully"},
             status=self.admin_delete_status,
         )
+
+    def _destroy_instructor_with_audit(self, request, *args, **kwargs):
+        # Instructors only see live content, so their delete always soft-deletes.
+        instance = self.get_object()
+        response = self._destroy_instructor(request, *args, **kwargs)
+        instance.refresh_from_db(fields=["deleted_at"])
+        if instance.is_deleted:
+            audit_content(instance, "deleted")
+        return response
 
 
 class InstructorSubmissionMixin:
@@ -195,8 +250,14 @@ class InstructorSubmissionMixin:
                 {"detail": f"{self.submission_label} is already awaiting review."}
             )
 
+        previous_status = instance.status
         instance.status = "in-review"
         instance.save(update_fields=["status", "updated_at"])
+        audit_content(
+            instance,
+            "submitted",
+            changes={"status": {"from": previous_status, "to": instance.status}},
+        )
         notify_moderators(
             subject=f"{self.submission_label} submitted for review",
             title="Content submitted for review",

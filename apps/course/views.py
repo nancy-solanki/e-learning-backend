@@ -13,7 +13,11 @@ from apps.category.models import Category
 from apps.core.cache import PublicResponseCacheMixin
 from apps.core.email_notifications import notify_course_learners
 from apps.core.idempotency import idempotent_mutation
-from apps.core.moderation import AdminStatusOnlyMixin, InstructorSubmissionMixin
+from apps.core.moderation import (
+    AdminStatusOnlyMixin,
+    InstructorSubmissionMixin,
+    audit_created,
+)
 from apps.core.permission import IsInstructorOrAdmin, IsSuperuserOrReadOnly
 from apps.core.schema import MessageSerializer
 from apps.enroll.models import Enroll
@@ -386,7 +390,8 @@ class AllCourseViewSet(
         )
 
     def perform_create(self, serializer):
-        serializer.save(instructor=self.request.user)
+        course = serializer.save(instructor=self.request.user)
+        audit_created(course, serializer.validated_data)
 
     def _destroy_instructor(self, request, *args, **kwargs):
         instance = self.get_object()

@@ -108,6 +108,7 @@ LOCAL_APPS = [
     "apps.order",
     "apps.transaction",
     "apps.rating",
+    "apps.audit",
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -128,6 +129,7 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "allauth.account.middleware.AccountMiddleware",
     "apps.core.middleware.UserStatusMiddleware",
+    "apps.audit.middleware.AuditContextMiddleware",
 ]
 
 
@@ -228,6 +230,9 @@ AUTH_USER_MODEL = "users.User"
 # Django REST Framework
 # ---------------------------------------------------------------------------
 
+# Audit entries older than this are deleted daily; 0 keeps them indefinitely.
+AUDIT_LOG_RETENTION_DAYS = int(os.getenv("AUDIT_LOG_RETENTION_DAYS", "365"))
+
 PUBLIC_API_CACHE_SECONDS = int(os.getenv("PUBLIC_API_CACHE_SECONDS", "60"))
 USER_PROFILE_CACHE_SECONDS = int(os.getenv("USER_PROFILE_CACHE_SECONDS", "60"))
 
@@ -250,6 +255,9 @@ REST_FRAMEWORK = {
     ),
     "DEFAULT_SCHEMA_CLASS": "apps.core.schema.ApplicationSchema",
     "DEFAULT_PAGINATION_CLASS": ("rest_framework.pagination.PageNumberPagination"),
+    # Number of trusted reverse proxies in front of the app (for example 2 for
+    # ALB -> nginx). Used for client IPs in throttling and the audit log.
+    "NUM_PROXIES": int(os.environ["NUM_PROXIES"]) if os.getenv("NUM_PROXIES") else None,
     "PAGE_SIZE": 20,
     "DEFAULT_THROTTLE_CLASSES": (
         "rest_framework.throttling.AnonRateThrottle",
@@ -340,6 +348,10 @@ SPECTACULAR_SETTINGS = {
         {
             "name": "Admin Dashboard",
             "description": "Administrator-only aggregate metrics.",
+        },
+        {
+            "name": "Audit",
+            "description": "Administrator-only, append-only audit log.",
         },
     ],
     "SERVE_INCLUDE_SCHEMA": False,

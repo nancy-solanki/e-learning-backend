@@ -4,6 +4,7 @@ from rest_framework import filters, status, viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from apps.audit.mixins import AuditedModelMixin
 from apps.core.permission import IsSuperuser
 from apps.core.schema import MessageSerializer
 
@@ -56,7 +57,8 @@ from .service import LocalizationService
         ),
     ),
 )
-class LocalizationViewSet(viewsets.ModelViewSet):
+class LocalizationViewSet(AuditedModelMixin, viewsets.ModelViewSet):
+    audit_subject = "localization"
     permission_classes = [IsSuperuser, IsAuthenticated]
     serializer_class = LocalizationSerializer
     queryset = Localization.objects.none()
@@ -77,6 +79,7 @@ class LocalizationViewSet(viewsets.ModelViewSet):
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
         LocalizationService.toggle_localization_status(instance)
+        self.audit_deleted_or_restored(instance)
         if instance.is_deleted:
             return Response(status=status.HTTP_204_NO_CONTENT)
         return Response(

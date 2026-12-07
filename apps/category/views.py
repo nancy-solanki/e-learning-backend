@@ -4,6 +4,8 @@ from rest_framework import filters, status, viewsets
 from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
+from apps.audit.models import AuditAction
+from apps.audit.services import record_changes, record_created, record_event, snapshot
 from apps.core.permission import IsSuperuserOrReadOnly
 
 from .filters import CategoryFilter, CategoryOrderingFilter
@@ -52,6 +54,11 @@ class CategoryViewSet(viewsets.ModelViewSet):
         except ValueError as e:
             return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         serializer.save(user=request.user, thumbnail=file_instance)
+        record_created(
+            AuditAction.CATEGORY_CREATED,
+            serializer.instance,
+            [*serializer.validated_data, "thumbnail"],
+        )
         CategoryService.notify_instructors(serializer.instance, event="created")
         headers = self.get_success_headers(serializer.data)
         return Response(
@@ -76,7 +83,9 @@ class CategoryViewSet(viewsets.ModelViewSet):
                 save_kwargs["thumbnail"] = CategoryService.upload_thumbnail(thumbnail)
             except ValueError as e:
                 return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        before = snapshot(instance, [*serializer.validated_data, *save_kwargs])
         serializer.save(**save_kwargs)
+        record_changes(AuditAction.CATEGORY_UPDATED, instance, before)
         if instance.title != previous_title:
             CategoryService.notify_instructors(
                 instance,
@@ -90,4 +99,5 @@ class CategoryViewSet(viewsets.ModelViewSet):
         category = self.get_object()
         CategoryService.notify_instructors(category, event="deleted")
         CategoryService.delete_category(category)
+        record_event(AuditAction.CATEGORY_DELETED, target=category)
         return Response(status=status.HTTP_204_NO_CONTENT)

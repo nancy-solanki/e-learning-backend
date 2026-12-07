@@ -8,6 +8,8 @@ from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.audit.models import AuditAction
+from apps.audit.services import record_changes, record_created, record_event, snapshot
 from apps.core.schema import ErrorsSerializer, MessageSerializer
 from apps.course.models import Course
 
@@ -94,6 +96,7 @@ class CouponViewSet(viewsets.ModelViewSet):
             coupon = serializer.save(is_instructor_created=True)
         else:
             coupon = serializer.save()
+        record_created(AuditAction.COUPON_CREATED, coupon, serializer.validated_data)
         notify_coupon_audience(coupon, event="created")
 
     def perform_update(self, serializer):
@@ -122,9 +125,11 @@ class CouponViewSet(viewsets.ModelViewSet):
             "expired_at" in previous_values
             and previous_values["expired_at"] != serializer.validated_data["expired_at"]
         )
+        before = snapshot(coupon, serializer.validated_data)
         coupon = serializer.save(
             **({"expiry_notified_at": None} if expiry_changed else {})
         )
+        record_changes(AuditAction.COUPON_UPDATED, coupon, before)
         if changed:
             notify_coupon_audience(coupon, event="updated")
 
@@ -143,6 +148,14 @@ class CouponViewSet(viewsets.ModelViewSet):
         was_deleted = instance.is_deleted
         message = CouponService.toggle_coupon_status(instance)
         if was_deleted != instance.is_deleted:
+            record_event(
+                (
+                    AuditAction.COUPON_RESTORED
+                    if was_deleted
+                    else AuditAction.COUPON_DELETED
+                ),
+                target=instance,
+            )
             notify_coupon_audience(
                 instance,
                 event="restored" if was_deleted else "removed",

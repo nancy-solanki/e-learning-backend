@@ -8,6 +8,8 @@ from rest_framework import filters, status, viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from apps.audit.models import AuditAction
+from apps.audit.services import record_changes, record_created, record_event, snapshot
 from apps.core.email_notifications import queue_notification_email
 from apps.core.permission import IsInstructorOrReadOnly
 from apps.core.schema import MessageSerializer
@@ -17,6 +19,11 @@ from .models import Bank
 from .repository import BankRepository
 from .serializers import BankSerializer
 from .service import BankService
+
+
+def bank_label(bank):
+    """Bank name plus the last four account digits; never the full number."""
+    return f"{bank.name} ••••{bank.account_number[-4:]}"
 
 
 @extend_schema_view(
@@ -85,7 +92,15 @@ class BankViewSet(viewsets.ModelViewSet):
     def update(self, request, *args, **kwargs):
         instance = self.get_object()
         if request.data.get("default"):
+            was_default = instance.default
             message = BankService.set_default_bank(request.user, instance.id)
+            if not was_default:
+                record_event(
+                    AuditAction.BANK_ACCOUNT_UPDATED,
+                    target=instance,
+                    target_label=bank_label(instance),
+                    changes={"default": {"from": False, "to": True}},
+                )
             queue_notification_email(
                 request.user,
                 subject="Your default payout account changed",
@@ -104,7 +119,14 @@ class BankViewSet(viewsets.ModelViewSet):
                 getattr(instance, field) != value
                 for field, value in serializer.validated_data.items()
             )
+            before = snapshot(instance, serializer.validated_data)
             serializer.save()
+            record_changes(
+                AuditAction.BANK_ACCOUNT_UPDATED,
+                instance,
+                before,
+                target_label=bank_label(instance),
+            )
             if changed:
                 queue_notification_email(
                     request.user,
@@ -122,6 +144,12 @@ class BankViewSet(viewsets.ModelViewSet):
         instance = self.get_object()
         was_deleted = instance.is_deleted
         message = BankService.toggle_delete_bank(instance)
+        if not was_deleted and instance.is_deleted:
+            record_event(
+                AuditAction.BANK_ACCOUNT_DELETED,
+                target=instance,
+                target_label=bank_label(instance),
+            )
         if was_deleted != instance.is_deleted:
             queue_notification_email(
                 request.user,
@@ -143,6 +171,12 @@ class BankViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)
         bank = serializer.instance
+        record_created(
+            AuditAction.BANK_ACCOUNT_CREATED,
+            bank,
+            [*serializer.validated_data, "default"],
+            target_label=bank_label(bank),
+        )
         queue_notification_email(
             self.request.user,
             subject="A payout bank account was added",

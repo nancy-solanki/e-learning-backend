@@ -9,6 +9,7 @@ from django.contrib.auth import get_user_model
 from django.middleware.csrf import get_token
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import status
+from rest_framework.exceptions import APIException
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -17,6 +18,8 @@ from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.tokens import RefreshToken, TokenError
 from rest_framework_simplejwt.views import TokenObtainPairView
 
+from apps.audit.models import AuditAction, AuditOutcome
+from apps.audit.services import record_event
 from apps.core.schema import MessageSerializer
 
 from .cookies import CsrfProtectedMixin, validate_session_user
@@ -34,6 +37,28 @@ from .serializers import (
 User = get_user_model()
 
 
+def failure_reason(exc):
+    codes = exc.get_codes()
+    return codes if isinstance(codes, str) else type(exc).__name__
+
+
+def record_login_failed(request, exc, method):
+    """Keep failed sign-ins: they are recorded outside any transaction."""
+    identifier = str(request.data.get(User.USERNAME_FIELD) or "").strip()
+    target = (
+        User.objects.filter(**{User.USERNAME_FIELD: identifier.lower()}).first()
+        if identifier
+        else None
+    )
+    record_event(
+        AuditAction.LOGIN_FAILED,
+        outcome=AuditOutcome.FAILURE,
+        actor_label=identifier or "anonymous",
+        target=target,
+        metadata={"method": method, "reason": failure_reason(exc)},
+    )
+
+
 @extend_schema_view(get=extend_schema(responses={200: CsrfTokenSerializer}))
 class CsrfTokenView(APIView):
     authentication_classes = []
@@ -48,12 +73,23 @@ class CsrfTokenView(APIView):
 @extend_schema_view(post=extend_schema(responses={200: MessageSerializer}))
 class CookieSignInView(CsrfProtectedMixin, TokenObtainPairView):
     throttle_scope = "auth_login"
+    audit_method = "password"
 
     def post(self, request, *args, **kwargs):
-        response = super().post(request, *args, **kwargs)
-        token = RefreshToken(response.data["refresh"])
-        user = User.objects.get(pk=token["user_id"])
-        validate_session_user(user, token)
+        try:
+            response = super().post(request, *args, **kwargs)
+            token = RefreshToken(response.data["refresh"])
+            user = User.objects.get(pk=token["user_id"])
+            validate_session_user(user, token)
+        except APIException as exc:
+            record_login_failed(request, exc, self.audit_method)
+            raise
+        record_event(
+            AuditAction.LOGIN_SUCCEEDED,
+            actor=user,
+            target=user,
+            metadata={"method": self.audit_method},
+        )
         set_jwt_cookies(response, response.data["access"], response.data["refresh"])
         response.data = {"message": "Signed in successfully"}
         response["Cache-Control"] = "no-store"
@@ -98,8 +134,22 @@ class CookieRefreshView(CsrfProtectedMixin, APIView):
 class CookieSocialLoginView(CsrfProtectedMixin, SocialLoginView):
     throttle_scope = "auth_social_login"
     authentication_classes = []
+    audit_method = "social"
+
+    def post(self, request, *args, **kwargs):
+        try:
+            return super().post(request, *args, **kwargs)
+        except APIException as exc:
+            record_login_failed(request, exc, self.audit_method)
+            raise
 
     def get_response(self):
+        record_event(
+            AuditAction.LOGIN_SUCCEEDED,
+            actor=self.user,
+            target=self.user,
+            metadata={"method": self.audit_method},
+        )
         response = super().get_response()
         response.data = {"message": "Signed in successfully"}
         response["Cache-Control"] = "no-store"
@@ -116,6 +166,7 @@ class CookieSocialLoginView(CsrfProtectedMixin, SocialLoginView):
 )
 class StaffSignInView(CookieSignInView):
     serializer_class = StaffSignInSerializer
+    audit_method = "staff_password"
 
 
 @extend_schema_view(
@@ -130,6 +181,7 @@ class GoogleLoginView(CookieSocialLoginView):
     permission_classes = [AllowAny]
     serializer_class = SocialLoginSerializer
     adapter_class = GoogleOAuth2Adapter
+    audit_method = "google"
     client_class = OAuth2Client
 
 
@@ -145,6 +197,7 @@ class AppleLoginView(CookieSocialLoginView):
     permission_classes = [AllowAny]
     serializer_class = SocialLoginSerializer
     adapter_class = AppleOAuth2Adapter
+    audit_method = "apple"
     client_class = AppleOAuth2Client
 
 
@@ -210,7 +263,11 @@ class UserLogoutView(CsrfProtectedMixin, APIView):
         raw_token = request.COOKIES.get(auth_settings.JWT_AUTH_REFRESH_COOKIE)
         if raw_token:
             try:
-                RefreshToken(raw_token).blacklist()
+                token = RefreshToken(raw_token)
+                user = User.objects.filter(pk=token["user_id"]).first()
+                token.blacklist()
+                if user is not None:
+                    record_event(AuditAction.LOGOUT, actor=user, target=user)
             except TokenError:
                 pass  # Always clear expired or already revoked cookies.
         response = Response(status=status.HTTP_204_NO_CONTENT)
@@ -235,7 +292,17 @@ class UserChangePasswordView(APIView):
         serializer = UserChangePasswordSerializer(
             data=request.data, context={"user": request.user}
         )
-        serializer.is_valid(raise_exception=True)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except APIException as exc:
+            record_event(
+                AuditAction.PASSWORD_CHANGED,
+                outcome=AuditOutcome.FAILURE,
+                target=request.user,
+                metadata={"reason": failure_reason(exc)},
+            )
+            raise
+        record_event(AuditAction.PASSWORD_CHANGED, target=request.user)
         return Response(
             {"message": "Password changed successfully"}, status=status.HTTP_200_OK
         )

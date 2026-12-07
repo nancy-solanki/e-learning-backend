@@ -1,9 +1,26 @@
 from django.core.cache import cache
 from django.utils import timezone
 
+from apps.audit.models import AuditAction
+from apps.audit.services import record_event
 from apps.core.email_notifications import queue_notification_email
 
 from .cache import user_profile_cache_key
+
+
+def user_roles(user):
+    return sorted(user.groups.values_list("name", flat=True))
+
+
+def audit_role_change(user, before, privilege):
+    after = user_roles(user)
+    if after != before:
+        record_event(
+            AuditAction.USER_ROLE_CHANGED,
+            target=user,
+            changes={"roles": {"from": before, "to": after}},
+            metadata={"privilege": privilege},
+        )
 
 
 class UserService:
@@ -16,7 +33,9 @@ class UserService:
         """
         Grants a user the instructor role.
         """
+        before = user_roles(user)
         user.become_instructor()
+        audit_role_change(user, before, "instructor")
         cache.delete(user_profile_cache_key(user.pk))
         queue_notification_email(
             user,
@@ -32,7 +51,9 @@ class UserService:
         """
         Toggles admin privileges for a user.
         """
+        before = user_roles(user)
         action_taken = user.toggle_admin_privileges()
+        audit_role_change(user, before, "admin")
         cache.delete(user_profile_cache_key(user.pk))
         group_name = "admin"
         added = action_taken == "added to"
@@ -55,7 +76,9 @@ class UserService:
 
     @staticmethod
     def toggle_instructor(user) -> str:
+        before = user_roles(user)
         action_taken = user.toggle_instructor_privileges()
+        audit_role_change(user, before, "instructor")
         cache.delete(user_profile_cache_key(user.pk))
         added = action_taken == "added to"
         queue_notification_email(
@@ -78,7 +101,16 @@ class UserService:
         """
         Activates or suspends a user's account.
         """
+        previous_status = user.status
         action = user.toggle_status(reason=reason)
+        record_event(
+            AuditAction.USER_STATUS_CHANGED,
+            target=user,
+            changes={"status": {"from": previous_status, "to": user.status}},
+            metadata=(
+                {"reason": user.suspension_reason} if user.suspension_reason else {}
+            ),
+        )
         cache.delete(user_profile_cache_key(user.pk))
         suspended = action == "suspended"
         reason_text = f" Reason: {reason.strip()}" if reason.strip() else ""
@@ -108,6 +140,7 @@ class UserService:
         user.is_active = False
         user.status = user.Status.INACTIVE
         user.save(update_fields=["deleted_at", "is_active", "status", "updated_at"])
+        record_event(AuditAction.USER_DELETED, target=user)
         cache.delete(user_profile_cache_key(user.pk))
         queue_notification_email(
             user,

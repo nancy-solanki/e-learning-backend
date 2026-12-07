@@ -5,6 +5,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.audit.models import AuditAction, AuditOutcome
+from apps.audit.services import record_event
 from apps.core.permission import IsSuperuser
 from apps.core.schema import ErrorSerializer, ErrorsSerializer
 
@@ -150,5 +152,15 @@ class SuccessPayment(APIView):
 
         if success:
             return Response({"data": message}, status=status.HTTP_200_OK)
-        else:
-            return Response({"error": message}, status=status.HTTP_400_BAD_REQUEST)
+        record_event(
+            AuditAction.PAYMENT_FAILED,
+            outcome=AuditOutcome.FAILURE,
+            target_type="course",
+            target_id=str(request.data.get("course") or ""),
+            metadata={
+                "reason": message,
+                "total_paid": request.data.get("total_paid"),
+                "coupon": request.data.get("coupon"),
+            },
+        )
+        return Response({"error": message}, status=status.HTTP_400_BAD_REQUEST)

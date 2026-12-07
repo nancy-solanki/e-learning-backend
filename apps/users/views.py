@@ -12,6 +12,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.viewsets import ModelViewSet
 
+from apps.audit.models import AuditAction
+from apps.audit.services import record_changes, snapshot
 from apps.core.permission import IsSuperuser
 from apps.core.schema import ErrorSerializer, MessageSerializer
 from apps.users.cache import user_profile_cache_key
@@ -212,6 +214,14 @@ class UserViewSet(ModelViewSet):
     ordering = ("-created_at",)
     queryset = UserRepository.get_all_users().filter(deleted_at__isnull=True)
     http_method_names = ["get", "put", "delete"]
+
+    def perform_update(self, serializer):
+        fields = set(serializer.validated_data)
+        if "full_name" in fields:  # the serializer splits it into two names
+            fields = (fields - {"full_name"}) | {"first_name", "last_name"}
+        before = snapshot(serializer.instance, sorted(fields))
+        super().perform_update(serializer)
+        record_changes(AuditAction.USER_UPDATED, serializer.instance, before)
 
     def perform_destroy(self, instance):
         if instance.pk == self.request.user.pk:

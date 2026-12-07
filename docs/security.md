@@ -50,6 +50,22 @@ Django security middleware is enabled. The application configures content-type s
 - Avoid logging passwords, access/refresh tokens, payment signatures, presigned URLs, or sensitive personal and banking data.
 - Back up PostgreSQL and validate restore procedures. Monitor authentication failures, payment verification failures, permission denials, upload activity, and provider errors.
 
+## Audit log
+
+`apps.audit` records security- and business-relevant actions in an append-only table, readable only by administrators through `/api/v1/audit/` and a read-only Django admin page:
+
+- **Authentication:** successful and failed sign-ins (password, staff, Google, Apple), sign-outs, password changes (including failed attempts), password reset requests and completions, and account activation (email link or invitation).
+- **User administration:** invitations and resends, admin profile edits, admin and instructor role changes (including self-service "become instructor"), suspensions and reactivations with their reason, and deletions.
+- **Content moderation:** admin status changes on courses, sections, and lectures (approved, rejected, or other), with the rejection reason when set.
+- **Content:** course, section, and lecture creation, edits, submissions for review, deletions, and completed lecture media uploads; category and localization changes.
+- **Money:** coupon and payout bank-account changes, payment confirmations and failures, and order status changes made in Django admin.
+
+Entries are written right after the change succeeds and inside its database transaction when it has one (payment confirmation, invitations, uploads), so a rolled-back change leaves no entry. Failed sign-ins and failed payments are recorded after the failure. Values under password, token, secret, signature, and similar keys are stored as `[redacted]`, bank account numbers keep only their last four digits, and long text is truncated to 500 characters.
+
+- **Client IP:** set `NUM_PROXIES` to the number of trusted proxies in front of the app (for example `2` for ALB → nginx). When it is unset, the audit log records the direct peer address and ignores `X-Forwarded-For`, which clients can forge.
+- **Retention:** Celery beat deletes entries older than `AUDIT_LOG_RETENTION_DAYS` (default 365) daily at 03:00; set it to `0` to keep entries indefinitely.
+- **Not covered:** throttled or CSRF-rejected requests never reach the views, token refreshes are not recorded, and changes made directly in Django admin other than order status changes appear only in Django's own admin history.
+
 ## Demo data and public repositories
 
 `scripts/seed_data.py` inserts sample admin, instructor, and student accounts for local demonstrations. The Docker entrypoint runs it only when `RUN_SEED_DATA=true`; the Compose configuration explicitly sets this to `false`. The sample instructor/student passwords are fixed in the script, and the admin password has a predictable default. These credentials are public because the repository is public. Treat every seeded account as compromised: use them only in a disposable local database, never expose a seeded environment to the internet, and do not reuse any of these passwords. For a demo deployment, create a unique administrator password and remove or disable the sample accounts before opening access.

@@ -1,5 +1,7 @@
 from django.contrib import admin
 
+from apps.audit.models import AuditAction
+from apps.audit.services import record_event
 from apps.core.email_notifications import queue_notification_email
 
 from .models import Order
@@ -16,6 +18,17 @@ class OrderModelAdmin(admin.ModelAdmin):
                 Order.objects.filter(pk=obj.pk).values_list("status", flat=True).first()
             )
         super().save_model(request, obj, form, change)
+        if change and previous_status != obj.status:
+            record_event(
+                AuditAction.ORDER_STATUS_CHANGED,
+                request=request,
+                target=obj,
+                target_label=obj.course.title,
+                changes={"status": {"from": previous_status, "to": obj.status}},
+                metadata=(
+                    {"reject_reason": obj.reject_reason} if obj.reject_reason else {}
+                ),
+            )
         if obj.status == Order.STATUS.REJECTED and previous_status != obj.status:
             reason = f" Reason: {obj.reject_reason}" if obj.reject_reason else ""
             queue_notification_email(

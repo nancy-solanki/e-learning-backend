@@ -12,6 +12,8 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.tokens import RefreshToken, TokenError
 
+from apps.audit.models import AuditAction
+from apps.audit.services import record_event
 from apps.core.email_notifications import queue_notification_email
 
 from .services import (
@@ -84,6 +86,12 @@ class UserActivateAccountSerializer(serializers.Serializer):
 
             user.status = User.Status.ACTIVE
             user.save()
+            record_event(
+                AuditAction.ACCOUNT_ACTIVATED,
+                actor=user,
+                target=user,
+                metadata={"method": "email"},
+            )
             queue_notification_email(
                 user,
                 subject="Your Learnify email is verified",
@@ -176,6 +184,9 @@ class SendPasswordResetEmailSerializer(serializers.Serializer):
                 )
 
             send_reset_password_email(user)
+            record_event(
+                AuditAction.PASSWORD_RESET_REQUESTED, actor_label=email, target=user
+            )
             return attrs
         raise serializers.ValidationError("Account with this email doesn't exists")
 
@@ -199,6 +210,7 @@ class UserPasswordResetSerializer(serializers.Serializer):
             user.password_changed_at = timezone.now()
             user.set_password(password)
             user.save()
+            record_event(AuditAction.PASSWORD_RESET_COMPLETED, actor=user, target=user)
             queue_notification_email(
                 user,
                 subject="Your Learnify password was reset",

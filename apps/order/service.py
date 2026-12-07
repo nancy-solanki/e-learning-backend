@@ -7,6 +7,8 @@ import razorpay
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 
+from apps.audit.models import AuditAction
+from apps.audit.services import record_event
 from apps.core.email_notifications import queue_notification_email
 from apps.coupon.models import Coupon
 from apps.course.models import Course
@@ -280,6 +282,19 @@ class OrderService:
         order.admin_commission = admin_fee
         order.status = Order.STATUS.SUCCESS
         order.save()
+        record_event(
+            AuditAction.PAYMENT_SUCCEEDED,
+            target=order,
+            target_label=course.title,
+            metadata={
+                "course": course.pk,
+                "total_paid": total,
+                "is_free": is_free,
+                "coupon": coupon.code if coupon else None,
+                "admin_commission": admin_fee,
+                "gateway_payment_id": order.gateway_payment_id,
+            },
+        )
 
         # Update Wallets
         site_wallet = WalletRepository.get_site_wallet()

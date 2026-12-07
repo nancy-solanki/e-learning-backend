@@ -10,8 +10,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.core.permission import IsInstructorOrAdmin
+from apps.audit.models import AuditAction
+from apps.audit.services import record_event
 from apps.core.idempotency import IdempotencyConflict, request_fingerprint
+from apps.core.permission import IsInstructorOrAdmin
 
 from . import uploads
 from .models import MultipartUploadSession
@@ -217,6 +219,13 @@ class MultipartUploadView(APIView):
                             "etag",
                             "updated_at",
                         ]
+                    )
+                    record_event(
+                        AuditAction.LECTURE_MEDIA_UPLOADED,
+                        target_type="upload",
+                        target_id=session.pk,
+                        target_label=session.object_key,
+                        metadata={"object_key": session.object_key, "etag": etag},
                     )
                     replayed = False
         except MultipartUploadSession.DoesNotExist:

@@ -19,6 +19,8 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
+from apps.audit.models import AuditAction
+from apps.audit.services import record_event
 from apps.auth.services import generate_uid
 from apps.core.email_notifications import queue_notification_email
 from apps.core.permission import IsSuperuser
@@ -152,6 +154,11 @@ class InviteUserView(GenericAPIView):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
+        record_event(
+            AuditAction.USER_INVITED,
+            target=user,
+            metadata={"role": serializer.validated_data.get("role")},
+        )
         return Response(
             {
                 "id": str(user.pk),
@@ -189,6 +196,7 @@ class ResendInvitationView(GenericAPIView):
             user.set_unusable_password()
             user.save(update_fields=("password", "updated_at"))
             send_invitation(user)
+            record_event(AuditAction.USER_INVITATION_RESENT, target=user)
         return Response({"message": "Invitation sent successfully"})
 
 
@@ -232,6 +240,12 @@ class AcceptInvitationSerializer(serializers.Serializer):
                     "is_active",
                     "updated_at",
                 )
+            )
+            record_event(
+                AuditAction.ACCOUNT_ACTIVATED,
+                actor=user,
+                target=user,
+                metadata={"method": "invitation"},
             )
             queue_notification_email(
                 user,

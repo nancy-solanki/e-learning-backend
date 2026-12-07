@@ -19,4 +19,5 @@ urlpatterns = [
     path("order/", include("apps.order.urls", namespace="order")),
     path("transaction/", include("apps.transaction.urls", namespace="transaction")),
     path("rating/", include("apps.rating.urls", namespace="rating")),
+    path("audit/", include("apps.audit.urls", namespace="audit")),
 ]

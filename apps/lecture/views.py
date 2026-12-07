@@ -9,7 +9,11 @@ from rest_framework.response import Response
 
 from apps.core.email_notifications import notify_course_learners
 from apps.core.idempotency import idempotent_mutation
-from apps.core.moderation import AdminStatusOnlyMixin, InstructorSubmissionMixin
+from apps.core.moderation import (
+    AdminStatusOnlyMixin,
+    InstructorSubmissionMixin,
+    audit_created,
+)
 from apps.core.permission import IsInstructorOrAdmin
 from apps.core.schema import MessageSerializer
 
@@ -178,6 +182,7 @@ class AllLectureViewSet(
         serializer.instance = LectureService.create_lecture(
             user=self.request.user, validated_data=serializer.validated_data
         )
+        audit_created(serializer.instance, serializer.validated_data)
 
     def _destroy_instructor(self, request, *args, **kwargs):
         instance = self.get_object()

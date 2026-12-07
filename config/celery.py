@@ -17,7 +17,11 @@ celery_app.conf.beat_schedule = {
     "notify-expiring-coupons-daily": {
         "task": "apps.coupon.tasks.notify_expiring_coupons",
         "schedule": crontab(hour=9, minute=0),
-    }
+    },
+    "prune-audit-logs-daily": {
+        "task": "apps.audit.tasks.prune_audit_logs",
+        "schedule": crontab(hour=3, minute=0),
+    },
 }
 
 # Load task modules from all registered Django apps.

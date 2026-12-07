@@ -77,10 +77,10 @@ class TransactionService:
     def update_transaction_status(transaction_record, status):
         """Updates the status of a transaction."""
         with transaction.atomic():
-            transaction = Transaction.objects.select_for_update().get(
+            locked = Transaction.objects.select_for_update().get(
                 pk=transaction_record.pk
             )
-            return TransactionService._update_locked_transaction(transaction, status)
+            return TransactionService._update_locked_transaction(locked, status)
 
     @staticmethod
     def _update_locked_transaction(transaction, status):

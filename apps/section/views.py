@@ -8,7 +8,11 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from apps.core.email_notifications import notify_course_learners
-from apps.core.moderation import AdminStatusOnlyMixin, InstructorSubmissionMixin
+from apps.core.moderation import (
+    AdminStatusOnlyMixin,
+    InstructorSubmissionMixin,
+    audit_created,
+)
 from apps.core.permission import IsInstructorOrAdmin
 from apps.core.schema import MessageSerializer
 from apps.course.models import Course
@@ -101,7 +105,8 @@ class AllSectionViewSet(
         return SectionService.get_queryset_for_user(self.request.user)
 
     def perform_create(self, serializer):
-        serializer.save(instructor=self.request.user)
+        section = serializer.save(instructor=self.request.user)
+        audit_created(section, serializer.validated_data)
 
     def validate_submission(self, instance):
         super().validate_submission(instance)

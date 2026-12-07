@@ -1,8 +1,8 @@
 import os
 import uuid
 
-from django.conf import settings
 from botocore.exceptions import ClientError
+from django.conf import settings
 
 
 def s3_client():
