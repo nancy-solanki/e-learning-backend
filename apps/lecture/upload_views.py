@@ -1,15 +1,44 @@
 import re
 
 from django.conf import settings
-from drf_spectacular.utils import extend_schema
+from django.contrib.auth import get_user_model
+from django.db import transaction
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.permission import IsInstructorOrAdmin
+from apps.core.idempotency import IdempotencyConflict, request_fingerprint
 
 from . import uploads
+from .models import MultipartUploadSession
+
+
+def _initiate_upload_once(user, data, request_key, fingerprint):
+    with transaction.atomic():
+        if request_key:
+            get_user_model().objects.select_for_update().get(pk=user.pk)
+            existing = MultipartUploadSession.objects.filter(
+                user=user, request_key=request_key
+            ).first()
+            if existing:
+                if existing.request_hash != fingerprint:
+                    raise IdempotencyConflict()
+                return {"key": existing.object_key, "upload_id": existing.upload_id}, True
+        upload = uploads.initiate_upload(
+            user.pk, data["filename"], data["content_type"], data["kind"]
+        )
+        MultipartUploadSession.objects.create(
+            user=user,
+            object_key=upload["key"],
+            upload_id=upload["upload_id"],
+            request_key=request_key,
+            request_hash=fingerprint,
+        )
+        return upload, False
 
 
 class InitiateUploadSerializer(serializers.Serializer):
@@ -84,17 +113,33 @@ class ResourceDownloadSerializer(serializers.Serializer):
 class MultipartUploadView(APIView):
     permission_classes = [IsAuthenticated, IsInstructorOrAdmin]
 
-    @extend_schema(request=InitiateUploadSerializer, responses={201: dict})
+    @extend_schema(
+        request=InitiateUploadSerializer,
+        responses={201: dict, 409: dict},
+        parameters=[
+            OpenApiParameter(
+                "Idempotency-Key",
+                OpenApiTypes.STR,
+                location=OpenApiParameter.HEADER,
+                required=False,
+                description="Reuse this key and metadata to retry initiation.",
+            )
+        ],
+    )
     def post(self, request):
         serializer = InitiateUploadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        upload = uploads.initiate_upload(
-            request.user.pk,
-            serializer.validated_data["filename"],
-            serializer.validated_data["content_type"],
-            serializer.validated_data["kind"],
+        data = serializer.validated_data
+        request_key = request.headers.get("Idempotency-Key")
+        fingerprint = request_fingerprint(data)
+        if request_key and len(request_key) > 255:
+            raise IdempotencyConflict(
+                "Idempotency-Key must be 255 characters or fewer."
+            )
+        upload, replayed = _initiate_upload_once(
+            request.user, data, request_key, fingerprint
         )
-        return Response(
+        response = Response(
             {
                 **upload,
                 "part_size": settings.S3_MULTIPART_PART_SIZE,
@@ -106,6 +151,8 @@ class MultipartUploadView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
+        response["Idempotency-Replayed"] = "true" if replayed else "false"
+        return response
 
     @extend_schema(request=UploadPartSerializer, responses={200: dict})
     def put(self, request):
@@ -126,12 +173,55 @@ class MultipartUploadView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         try:
-            etag = uploads.complete_upload(
-                request.user.pk, data["key"], data["upload_id"], data["parts"]
-            )
+            with transaction.atomic():
+                session = MultipartUploadSession.objects.select_for_update().get(
+                    user=request.user,
+                    object_key=data["key"],
+                    upload_id=data["upload_id"],
+                )
+                completion_hash = request_fingerprint(data["parts"])
+                if session.status == MultipartUploadSession.Status.COMPLETED:
+                    if (
+                        session.completion_hash is not None
+                        and session.completion_hash != completion_hash
+                    ):
+                        raise IdempotencyConflict(
+                            "Upload was completed with a different parts list."
+                        )
+                    etag = session.etag
+                    if session.completion_hash is None:
+                        session.completion_hash = completion_hash
+                        session.save(
+                            update_fields=["completion_hash", "updated_at"]
+                        )
+                    replayed = True
+                elif session.status != MultipartUploadSession.Status.INITIATED:
+                    return Response(
+                        {"detail": "Upload session is no longer active."}, status=409
+                    )
+                else:
+                    etag = uploads.complete_upload(
+                        request.user.pk,
+                        data["key"],
+                        data["upload_id"],
+                        data["parts"],
+                    )
+                    session.status = MultipartUploadSession.Status.COMPLETED
+                    session.completion_hash = completion_hash
+                    session.etag = etag
+                    session.save(
+                        update_fields=[
+                            "status", "completion_hash", "etag", "updated_at"
+                        ]
+                    )
+                    replayed = False
+        except MultipartUploadSession.DoesNotExist:
+            return Response({"detail": "Upload session not found."}, status=404)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
-        return Response({"key": data["key"], "etag": etag})
+        response = Response({"key": data["key"], "etag": etag})
+        response["Idempotency-Replayed"] = "true" if replayed else "false"
+        return response
 
     @extend_schema(request=UploadPartSerializer, responses={204: None})
     def delete(self, request):
@@ -139,7 +229,32 @@ class MultipartUploadView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         try:
-            uploads.abort_upload(request.user.pk, data["key"], data["upload_id"])
+            with transaction.atomic():
+                session = MultipartUploadSession.objects.select_for_update().get(
+                    user=request.user,
+                    object_key=data["key"],
+                    upload_id=data["upload_id"],
+                )
+                if session.status == MultipartUploadSession.Status.ABORTED:
+                    return Response(status=status.HTTP_204_NO_CONTENT)
+                if session.status == MultipartUploadSession.Status.COMPLETED:
+                    return Response(
+                        {"detail": "Completed uploads cannot be aborted."}, status=409
+                    )
+                completed_etag = uploads.abort_upload(
+                    request.user.pk, data["key"], data["upload_id"]
+                )
+                if completed_etag:
+                    session.status = MultipartUploadSession.Status.COMPLETED
+                    session.etag = completed_etag
+                    session.save(update_fields=["status", "etag", "updated_at"])
+                    return Response(
+                        {"detail": "Upload had already completed."}, status=409
+                    )
+                session.status = MultipartUploadSession.Status.ABORTED
+                session.save(update_fields=["status", "updated_at"])
+        except MultipartUploadSession.DoesNotExist:
+            return Response({"detail": "Upload session not found."}, status=404)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
         return Response(status=status.HTTP_204_NO_CONTENT)

@@ -77,3 +77,31 @@ class Lecture(BaseModel):
         verbose_name = _("lecture")
         verbose_name_plural = _("lectures")
         ordering = ["order", "-created_at"]
+
+
+class MultipartUploadSession(models.Model):
+    class Status(models.TextChoices):
+        INITIATED = "initiated", "Initiated"
+        COMPLETED = "completed", "Completed"
+        ABORTED = "aborted", "Aborted"
+
+    user = models.ForeignKey("users.User", on_delete=models.CASCADE)
+    object_key = models.CharField(max_length=1024, unique=True)
+    upload_id = models.CharField(max_length=2048, unique=True)
+    request_key = models.CharField(max_length=255, null=True, blank=True)
+    request_hash = models.CharField(max_length=64)
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.INITIATED
+    )
+    completion_hash = models.CharField(max_length=64, null=True, blank=True)
+    etag = models.CharField(max_length=255, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "request_key"),
+                name="unique_user_multipart_request_key",
+            )
+        ]

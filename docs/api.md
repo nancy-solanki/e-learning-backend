@@ -63,6 +63,14 @@ Validation and business-rule errors use the endpoint's documented response shape
 
 The payment endpoints are throttled. Treat amounts returned by the server and verified by gateway records as authoritative; do not grant course access based only on client-side checkout status.
 
+## Idempotency for write requests
+
+Course create/update and instructor lecture create/update accept an optional `Idempotency-Key` request header. Generate a fresh random key (for example, a UUID) for each logical save and reuse that exact key and request body when retrying after a timeout. A matching retry returns the saved resource with the original success status and `Idempotency-Replayed: true`; the first response includes `Idempotency-Replayed: false`. Reusing a key with different request data returns `409 Conflict`. Keys are scoped to the authenticated user and operation. Requests without the header retain the legacy behavior.
+
+For lecture multipart uploads, send `Idempotency-Key` when calling `POST /api/v1/lecture/uploads/multipart/`. Retrying initiation with the same key and same file metadata returns the same S3 object key and upload ID. Keep that upload ID for part uploads and completion. Retrying `PATCH /api/v1/lecture/uploads/multipart/` with the same key and parts list returns the saved completion result; changed part lists return `409`. Repeating abort for an already aborted upload is safe. Do not generate a new initiation key just because the response was lost; retry with the original key.
+
+Transaction creation is not exposed as an HTTP write endpoint. Internal transaction creation is idempotent when it receives a non-empty provider `tx_id` and the repeated transaction details match; a reused ID with different details is rejected. Wallet ledger posting uses a stable unique `reference`, and repeated matching postings return the existing ledger entry. Status settlement operations should reuse the same transaction or ledger entry rather than create a new posting.
+
 ## Uploads and notifications
 
 Lecture multipart upload and resource download URL steps are documented in the [README](../README.md#s3-media-and-lecture-video-delivery). Notification list/read routes are `GET /api/v1/users/me/notifications/` and `POST /api/v1/users/me/notifications/<id>/read/`. The notification WebSocket is `/ws/notifications/` and authenticates with the access token cookie.

@@ -1,12 +1,14 @@
 from django.http import Http404
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.utils import extend_schema, extend_schema_view
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import filters, status, viewsets
 from rest_framework.generics import ListAPIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from apps.core.email_notifications import notify_course_learners
+from apps.core.idempotency import idempotent_mutation
 from apps.core.moderation import AdminStatusOnlyMixin, InstructorSubmissionMixin
 from apps.core.permission import IsInstructorOrAdmin
 from apps.core.schema import MessageSerializer
@@ -16,6 +18,14 @@ from .models import Lecture
 from .repository import LectureRepository
 from .serializers import LectureSerializer
 from .service import LectureService
+
+IDEMPOTENCY_KEY_PARAMETER = OpenApiParameter(
+    "Idempotency-Key",
+    OpenApiTypes.STR,
+    location=OpenApiParameter.HEADER,
+    required=False,
+    description="Reuse the same key and payload to safely retry this mutation.",
+)
 
 
 class LectureFilteringMixin:
@@ -65,6 +75,7 @@ class LectureViewSet(LectureFilteringMixin, viewsets.ModelViewSet):
     create=extend_schema(
         request=LectureSerializer,
         responses={201: LectureSerializer},
+        parameters=[IDEMPOTENCY_KEY_PARAMETER],
         tags=["Lecture"],
         description=(
             "Create a lecture as a non-admin instructor. "
@@ -75,6 +86,7 @@ class LectureViewSet(LectureFilteringMixin, viewsets.ModelViewSet):
     update=extend_schema(
         request=LectureSerializer,
         responses={200: LectureSerializer},
+        parameters=[IDEMPOTENCY_KEY_PARAMETER],
         tags=["Lecture"],
         description=(
             "Instructors may edit their own lecture but must submit it for review "
@@ -84,6 +96,7 @@ class LectureViewSet(LectureFilteringMixin, viewsets.ModelViewSet):
     partial_update=extend_schema(
         request=LectureSerializer,
         responses={200: LectureSerializer},
+        parameters=[IDEMPOTENCY_KEY_PARAMETER],
         tags=["Lecture"],
         description=(
             "Instructors may edit their own lecture but must submit it for review "
@@ -128,6 +141,36 @@ class AllLectureViewSet(
         if self.request.user.is_admin:
             return LectureRepository.get_admin_lectures()
         return LectureRepository.get_instructor_lectures(self.request.user)
+
+    def create(self, request, *args, **kwargs):
+        return idempotent_mutation(
+            request,
+            scope="lecture:create",
+            resource_model=Lecture,
+            create_response=lambda: super(AllLectureViewSet, self).create(
+                request, *args, **kwargs
+            ),
+        )
+
+    def update(self, request, *args, **kwargs):
+        return idempotent_mutation(
+            request,
+            scope=f"lecture:update:{kwargs.get('pk')}",
+            resource_model=Lecture,
+            create_response=lambda: super(AllLectureViewSet, self).update(
+                request, *args, **kwargs
+            ),
+        )
+
+    def partial_update(self, request, *args, **kwargs):
+        return idempotent_mutation(
+            request,
+            scope=f"lecture:update:{kwargs.get('pk')}",
+            resource_model=Lecture,
+            create_response=lambda: super(AllLectureViewSet, self).partial_update(
+                request, *args, **kwargs
+            ),
+        )
 
     def perform_create(self, serializer):
         # We let the service handle the creation logic including video processing

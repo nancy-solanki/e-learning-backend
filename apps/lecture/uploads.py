@@ -2,6 +2,7 @@ import os
 import uuid
 
 from django.conf import settings
+from botocore.exceptions import ClientError
 
 
 def s3_client():
@@ -44,12 +45,20 @@ def complete_upload(user_id, key, upload_id, parts):
     listed_parts = []
     marker = 0
     while True:
-        page = client.list_parts(
-            Bucket=settings.AWS_STORAGE_BUCKET_NAME,
-            Key=key,
-            UploadId=upload_id,
-            PartNumberMarker=marker,
-        )
+        try:
+            page = client.list_parts(
+                Bucket=settings.AWS_STORAGE_BUCKET_NAME,
+                Key=key,
+                UploadId=upload_id,
+                PartNumberMarker=marker,
+            )
+        except ClientError as exc:
+            if _error_code(exc) != "NoSuchUpload":
+                raise
+            etag = _completed_object_etag(client, key)
+            if etag:
+                return etag
+            raise
         listed_parts.extend(page.get("Parts", []))
         if not page.get("IsTruncated"):
             break
@@ -64,20 +73,35 @@ def complete_upload(user_id, key, upload_id, parts):
             Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=key, UploadId=upload_id
         )
         raise ValueError("File exceeds the configured size limit.")
-    result = client.complete_multipart_upload(
-        Bucket=settings.AWS_STORAGE_BUCKET_NAME,
-        Key=key,
-        UploadId=upload_id,
-        MultipartUpload={"Parts": parts},
-    )
+    try:
+        result = client.complete_multipart_upload(
+            Bucket=settings.AWS_STORAGE_BUCKET_NAME,
+            Key=key,
+            UploadId=upload_id,
+            MultipartUpload={"Parts": parts},
+        )
+    except ClientError as exc:
+        if _error_code(exc) != "NoSuchUpload":
+            raise
+        etag = _completed_object_etag(client, key)
+        if etag:
+            return etag
+        raise
     return result.get("ETag")
 
 
 def abort_upload(user_id, key, upload_id):
     _validate_key_owner(user_id, key)
-    s3_client().abort_multipart_upload(
-        Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=key, UploadId=upload_id
-    )
+    client = s3_client()
+    try:
+        client.abort_multipart_upload(
+            Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=key, UploadId=upload_id
+        )
+    except ClientError as exc:
+        if _error_code(exc) != "NoSuchUpload":
+            raise
+        return _completed_object_etag(client, key)
+    return None
 
 
 def create_download_url(key):
@@ -95,3 +119,20 @@ def _validate_key_owner(user_id, key):
         key.startswith(f"{prefix}/{user_id}/") for prefix in ("source", "resources")
     ):
         raise ValueError("Upload does not belong to the authenticated user.")
+
+
+def _completed_object_etag(client, key):
+    try:
+        result = client.head_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=key)
+    except ClientError as exc:
+        if _error_code(exc) in {"404", "NoSuchKey", "NotFound"}:
+            return None
+        raise
+    path = key.split("/")
+    if len(path) < 4 or result.get("Metadata", {}).get("upload-token") != path[2]:
+        return None
+    return result.get("ETag")
+
+
+def _error_code(exc):
+    return exc.response.get("Error", {}).get("Code")

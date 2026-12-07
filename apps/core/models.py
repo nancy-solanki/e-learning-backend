@@ -81,3 +81,24 @@ class BaseModel(TimestampModel, SoftDeleteModel, UUIDModel):
 
     class Meta:
         abstract = True
+
+
+class RequestIdempotency(BaseModel):
+    """Durable replay record for client initiated create operations."""
+
+    user = models.ForeignKey("users.User", on_delete=models.CASCADE)
+    scope = models.CharField(max_length=100)
+    key = models.CharField(max_length=255)
+    request_hash = models.CharField(max_length=64)
+    resource_type = models.CharField(max_length=50)
+    resource_id = models.UUIDField()
+    response_status = models.PositiveSmallIntegerField(default=201)
+    response_body = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "scope", "key"),
+                name="unique_user_request_idempotency_scope_key",
+            )
+        ]

@@ -12,6 +12,7 @@ from rest_framework.response import Response
 from apps.category.models import Category
 from apps.core.cache import PublicResponseCacheMixin
 from apps.core.email_notifications import notify_course_learners
+from apps.core.idempotency import idempotent_mutation
 from apps.core.moderation import AdminStatusOnlyMixin, InstructorSubmissionMixin
 from apps.core.permission import IsInstructorOrAdmin, IsSuperuserOrReadOnly
 from apps.core.schema import MessageSerializer
@@ -32,6 +33,14 @@ from .serializers import (
 from .service import CourseService
 
 # Create your views here.
+
+IDEMPOTENCY_KEY_PARAMETER = OpenApiParameter(
+    "Idempotency-Key",
+    OpenApiTypes.STR,
+    location=OpenApiParameter.HEADER,
+    required=False,
+    description="Reuse the same key and payload to safely retry this mutation.",
+)
 
 
 class CourseSearchFilter(filters.SearchFilter):
@@ -219,6 +228,7 @@ class CourseByCategoryView(PublicResponseCacheMixin, CourseFilteringMixin, ListA
     ),
     create=extend_schema(
         responses={201: CourseResponseSerializer},
+        parameters=[IDEMPOTENCY_KEY_PARAMETER],
         tags=["Course"],
         description=(
             "Create a course as an instructor. Ownership is assigned to the "
@@ -227,6 +237,7 @@ class CourseByCategoryView(PublicResponseCacheMixin, CourseFilteringMixin, ListA
     ),
     update=extend_schema(
         responses={200: CourseResponseSerializer},
+        parameters=[IDEMPOTENCY_KEY_PARAMETER],
         tags=["Course"],
         description=(
             "Instructors may edit their own course but must submit it for review "
@@ -235,6 +246,7 @@ class CourseByCategoryView(PublicResponseCacheMixin, CourseFilteringMixin, ListA
     ),
     partial_update=extend_schema(
         responses={200: CourseResponseSerializer},
+        parameters=[IDEMPOTENCY_KEY_PARAMETER],
         tags=["Course"],
         description=(
             "Instructors may edit their own course but must submit it for review "
@@ -342,6 +354,36 @@ class AllCourseViewSet(
 
     def get_queryset(self, *args, **kwargs):
         return CourseService.get_queryset_for_user(self.request.user)
+
+    def create(self, request, *args, **kwargs):
+        return idempotent_mutation(
+            request,
+            scope="course:create",
+            resource_model=Course,
+            create_response=lambda: super(AllCourseViewSet, self).create(
+                request, *args, **kwargs
+            ),
+        )
+
+    def update(self, request, *args, **kwargs):
+        return idempotent_mutation(
+            request,
+            scope=f"course:update:{kwargs.get('pk')}",
+            resource_model=Course,
+            create_response=lambda: super(AllCourseViewSet, self).update(
+                request, *args, **kwargs
+            ),
+        )
+
+    def partial_update(self, request, *args, **kwargs):
+        return idempotent_mutation(
+            request,
+            scope=f"course:update:{kwargs.get('pk')}",
+            resource_model=Course,
+            create_response=lambda: super(AllCourseViewSet, self).partial_update(
+                request, *args, **kwargs
+            ),
+        )
 
     def perform_create(self, serializer):
         serializer.save(instructor=self.request.user)

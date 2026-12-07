@@ -290,11 +290,14 @@ class OrderService:
         admin_wallets = list(admin_wallets.order_by("pk"))
         instructor_wallet = WalletRepository.get_wallet_by_user(course.instructor)
 
-        if site_wallet:
-            site_wallet = Wallet.objects.select_for_update().get(pk=site_wallet.pk)
-            site_wallet.current_earnings += total
-            site_wallet.total_earnings += total
-            site_wallet.save()
+        if site_wallet and total:
+            record_entry(
+                site_wallet,
+                reference=f"order:{order.pk}:site:{site_wallet.pk}",
+                amount=total,
+                kind="earning",
+                description=course.title,
+            )
 
         if instructor_wallet and instructor_earning:
             record_entry(

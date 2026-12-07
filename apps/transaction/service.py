@@ -1,5 +1,8 @@
+from django.db import IntegrityError, transaction
+
 from apps.core.email_notifications import queue_notification_email
 
+from .models import Transaction
 from .repository import TransactionRepository
 
 
@@ -37,7 +40,7 @@ class TransactionService:
         """
         Creates a new transaction.
         """
-        return TransactionRepository.create_transaction(
+        values = dict(
             user=user,
             amount=amount,
             transaction_type=transaction_type,
@@ -46,10 +49,41 @@ class TransactionService:
             description=description,
             tx_id=tx_id,
         )
+        if tx_id:
+            existing = Transaction.objects.filter(tx_id=tx_id).first()
+            if existing:
+                if TransactionService._same_transaction(existing, values):
+                    return existing
+                raise ValueError("Transaction ID already used for different details")
+        try:
+            with transaction.atomic():
+                return TransactionRepository.create_transaction(**values)
+        except IntegrityError:
+            if tx_id:
+                existing = Transaction.objects.filter(tx_id=tx_id).first()
+                if existing and TransactionService._same_transaction(existing, values):
+                    return existing
+            raise
 
     @staticmethod
-    def update_transaction_status(transaction, status):
+    def _same_transaction(existing, values):
+        return all(
+            getattr(existing, field) == value
+            for field, value in values.items()
+            if field not in {"tx_id", "status"}
+        )
+
+    @staticmethod
+    def update_transaction_status(transaction_record, status):
         """Updates the status of a transaction."""
+        with transaction.atomic():
+            transaction = Transaction.objects.select_for_update().get(
+                pk=transaction_record.pk
+            )
+            return TransactionService._update_locked_transaction(transaction, status)
+
+    @staticmethod
+    def _update_locked_transaction(transaction, status):
         previous_status = transaction.status
         transaction = TransactionRepository.update_transaction(
             transaction, status=status
