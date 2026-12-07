@@ -221,9 +221,7 @@ class OrderService:
             payment_id = verification_data["razorpay_payment_id"]
             if not payment_id:
                 return False, "Payment ID is missing"
-            existing_order = Order.objects.filter(
-                gateway_payment_id=payment_id
-            ).first()
+            existing_order = Order.objects.filter(gateway_payment_id=payment_id).first()
             if existing_order:
                 if (
                     existing_order.user_id == user.pk
@@ -238,12 +236,15 @@ class OrderService:
             EnrollRepository.get_enrollments_by_course(course).filter(user=user).first()
         )
         if enroll:
-            if is_free and Order.objects.filter(
-                user=user,
-                course=course,
-                is_free=True,
-                status=Order.STATUS.SUCCESS,
-            ).exists():
+            if (
+                is_free
+                and Order.objects.filter(
+                    user=user,
+                    course=course,
+                    is_free=True,
+                    status=Order.STATUS.SUCCESS,
+                ).exists()
+            ):
                 return True, "Payment success"
             OrderService.notify_payment_failure(
                 user,
