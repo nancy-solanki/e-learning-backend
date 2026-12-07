@@ -20,6 +20,11 @@ class Order(BaseModel):
     )
     reject_reason = models.TextField(null=True, blank=True)
     total_paid = models.FloatField(default=0)
+    # Razorpay payment IDs are globally unique and let confirmation retries
+    # return the original order without applying financial side effects again.
+    gateway_payment_id = models.CharField(
+        max_length=255, null=True, blank=True, unique=True
+    )
     user = models.ForeignKey(
         "users.User", on_delete=models.RESTRICT, related_name="orders"
     )

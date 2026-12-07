@@ -141,7 +141,7 @@ def test_repeat_success_does_not_credit_twice(gateway):
     course = CourseFactory()
     user = UserFactory()
     assert OrderService.process_successful_payment(payload(course), user)[0]
-    assert not OrderService.process_successful_payment(payload(course), user)[0]
+    assert OrderService.process_successful_payment(payload(course), user)[0]
     assert Order.objects.count() == Enroll.objects.count() == 1
 
 

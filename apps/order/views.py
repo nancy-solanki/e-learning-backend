@@ -135,7 +135,11 @@ class SuccessPayment(APIView):
 
     @extend_schema(
         tags=["Payment"],
-        description="Verify a successful payment and complete the order and enrollment.",
+        description=(
+            "Verify a successful payment and complete the order and enrollment. "
+            "Retrying the same verified Razorpay payment for the same user, course, "
+            "and amount returns the same success response without repeating side effects."
+        ),
         request=SuccessPaymentSerializer,
         responses={200: PaymentResultSerializer, 400: ErrorSerializer},
     )

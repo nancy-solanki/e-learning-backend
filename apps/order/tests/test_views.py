@@ -84,7 +84,7 @@ def test_success_payment_endpoint(client, order, gateway):
     )
     assert Order.objects.filter(status="success").count() == 1
     assert (
-        client.post(BASE + "success-payment/", data, format="json").status_code == 400
+        client.post(BASE + "success-payment/", data, format="json").status_code == 200
     )
 
 
